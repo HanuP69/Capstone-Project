@@ -139,3 +139,28 @@ uvicorn app:app --host 127.0.0.1 --port 8001
 ```
 
 On Linux/macOS use `source .venv/bin/activate` and `export AS_OF_DATE=2026-11-24` instead. The dashboard is served from `dashboard/dist` with `npm install && npm run dev` inside `dashboard/`.
+
+## Authentication and Authorization
+
+The repository includes JWT (`HS256`) authentication, `bcrypt` password hashing, and Role-Based Access Control (`viewer`, `researcher`, `admin`) across both the Node.js auth service (`auth-service/`) and the FastAPI backend (`app.py`, `auth.py`):
+
+- **Node.js + MongoDB Auth Service (`auth-service/`):**
+  - Stores users in MongoDB (`nitj_auth.users` via Mongoose) with `bcrypt` password hashes and issues `jsonwebtoken` (`HS256`) access tokens.
+  - Copy `auth-service/.env.example` to `auth-service/.env` and set `MONGO_URI` and `JWT_SECRET`, then run:
+    ```bash
+    cd auth-service
+    npm install
+    npm test
+    npm start
+    ```
+  - Endpoints: `GET /api/health`, `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, and `GET`/`POST /api/auth/users` (`admin` only).
+- **FastAPI Backend (`app.py` + `auth.py`):**
+  - Uses `PyJWT` and `bcrypt` with a local SQLite user store (`cache/users.sqlite`) and logs `username` and `role` to `cache/audit.sqlite`.
+  - Role matrix:
+    - Public: `/`, `/api/health`, `/api/auth/login`, `/api/auth/register`
+    - `viewer`, `researcher`, `admin`: `/ask`, `/api/verify-query`, `/api/metrics`, `/api/stats`, `/api/unsupervised`
+    - `researcher`, `admin`: `/verify-claim`, `/api/corpus`
+    - `admin`: `/api/records`, `/api/audit`, `/api/auth/users`
+- **Dashboard (`dashboard/`):**
+  - All dashboard tabs and details are hidden until the user logs in or signs up with a valid JWT.
+  - Seeded demo accounts (when `SEED_DEFAULT_USERS=1`): `admin` / `admin123`, `researcher` / `researcher123`, `viewer` / `viewer123`.
