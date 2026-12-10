@@ -8,11 +8,23 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from auth import (
+    JWT_EXPIRES_MINUTES,
+    VALID_ROLES,
+    User,
+    authenticate_user,
+    create_access_token,
+    create_user,
+    get_current_user,
+    get_user_by_username,
+    list_users,
+    require_role,
+)
 from config import CACHE, DATA, DEFAULT_WEIGHTS, RESULTS, ROOT
 from pipeline import Pipeline
 
@@ -23,7 +35,7 @@ app.add_middleware(
     allow_origins=os.environ.get("CORS_ORIGINS", "http://127.0.0.1:5173,http://127.0.0.1:5176").split(","),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 _lock = threading.Lock()
@@ -43,6 +55,20 @@ class QueryIn(BaseModel):
     query: str = Field(..., min_length=4, max_length=600)
 
 
+class LoginIn(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class UserCreateIn(RegisterIn):
+    role: str = Field("viewer")
+
+
 def get_pipeline():
     global _pipeline
     with _lock:
@@ -51,15 +77,29 @@ def get_pipeline():
     return _pipeline
 
 
-def audit_event(endpoint, request, response):
+def audit_event(endpoint, request, response, user: User | None = None):
     try:
         with _audit_lock:
             connection = sqlite3.connect(AUDIT_DB)
-            connection.execute("create table if not exists audit (id integer primary key autoincrement, at text, endpoint text, request text, response text)")
-            connection.execute("insert into audit (at, endpoint, request, response) values (?, ?, ?, ?)",
-                               (datetime.now().isoformat(timespec="seconds"), endpoint,
-                                json.dumps(request, ensure_ascii=False),
-                                json.dumps(response, ensure_ascii=False)[:20000]))
+            connection.execute(
+                "create table if not exists audit (id integer primary key autoincrement, at text, endpoint text, username text, role text, request text, response text)"
+            )
+            cols = {row[1] for row in connection.execute("pragma table_info(audit)").fetchall()}
+            if "username" not in cols:
+                connection.execute("alter table audit add column username text")
+            if "role" not in cols:
+                connection.execute("alter table audit add column role text")
+            connection.execute(
+                "insert into audit (at, endpoint, username, role, request, response) values (?, ?, ?, ?, ?, ?)",
+                (
+                    datetime.now().isoformat(timespec="seconds"),
+                    endpoint,
+                    user.username if user else None,
+                    user.role if user else None,
+                    json.dumps(request, ensure_ascii=False),
+                    json.dumps(response, ensure_ascii=False)[:20000],
+                ),
+            )
             connection.commit()
             connection.close()
     except Exception:
@@ -90,8 +130,77 @@ def dashboard():
     return path.read_text(encoding="utf-8")
 
 
+@app.post("/api/auth/login")
+def login(req: LoginIn):
+    user = authenticate_user(req.username, req.password)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = create_access_token(user)
+    audit_event("auth-login", {"username": user.username}, {"role": user.role}, user=user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": JWT_EXPIRES_MINUTES * 60,
+        "user": asdict(user),
+    }
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register(req: RegisterIn):
+    if get_user_by_username(req.username) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
+    user = create_user(req.username, req.password, role="viewer")
+    audit_event("auth-register", {"username": user.username}, {"role": user.role}, user=user)
+    return {"user": asdict(user)}
+
+
+@app.get("/api/auth/me")
+def auth_me(current_user: User = Depends(get_current_user)):
+    return {"user": asdict(current_user)}
+
+
+@app.get("/api/auth/users")
+def auth_list_users(_: User = Depends(require_role("admin"))):
+    return {"users": [asdict(u) for u in list_users()]}
+
+
+@app.post("/api/auth/users", status_code=status.HTTP_201_CREATED)
+def auth_create_user(req: UserCreateIn, admin_user: User = Depends(require_role("admin"))):
+    if req.role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Invalid role; expected one of {', '.join(VALID_ROLES)}")
+    if get_user_by_username(req.username) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
+    created = create_user(req.username, req.password, role=req.role)
+    audit_event("auth-create-user", {"username": created.username, "role": created.role}, {"id": created.id}, user=admin_user)
+    return {"user": asdict(created)}
+
+
+@app.get("/api/audit")
+def audit_log(limit: int = 50, _: User = Depends(require_role("admin"))):
+    if not AUDIT_DB.exists():
+        return []
+    safe_limit = max(1, min(limit, 500))
+    with _audit_lock:
+        connection = sqlite3.connect(AUDIT_DB)
+        connection.row_factory = sqlite3.Row
+        try:
+            rows = connection.execute(
+                "select id, at, endpoint, username, role, request, response from audit order by id desc limit ?",
+                (safe_limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            connection.close()
+
+
 @app.post("/verify-claim")
-def verify_claim(req: ClaimIn):
+def verify_claim(req: ClaimIn, current_user: User = Depends(require_role("researcher", "admin"))):
     total = req.w_fact + req.w_policy + req.w_ground
     if total <= 0:
         raise HTTPException(status_code=400, detail="weights must sum to a positive number")
@@ -99,39 +208,47 @@ def verify_claim(req: ClaimIn):
     res = get_pipeline().verify(req.claim, weights=weights)
     payload = asdict(res)
     payload["weights"] = weights
-    audit_event("verify-claim", {"claim": req.claim, "weights": weights},
-                {"decision": res.decision, "label": res.label, "F": res.F, "D": res.D})
+    audit_event(
+        "verify-claim",
+        {"claim": req.claim, "weights": weights},
+        {"decision": res.decision, "label": res.label, "F": res.F, "D": res.D},
+        user=current_user,
+    )
     return payload
 
 
 @app.post("/ask")
-def ask(req: QueryIn):
+def ask(req: QueryIn, current_user: User = Depends(require_role("viewer", "researcher", "admin"))):
     res = get_pipeline().answer(req.query)
     payload = asdict(res)
     payload["claims"] = [asdict(c) for c in res.claims]
     payload["evaluated_claims"] = [asdict(c) for c in res.evaluated_claims]
-    audit_event("ask", {"query": req.query},
-                {"answer": res.answer, "abstained": res.abstained, "claims": len(res.claims)})
+    audit_event(
+        "ask",
+        {"query": req.query},
+        {"answer": res.answer, "abstained": res.abstained, "claims": len(res.claims)},
+        user=current_user,
+    )
     return payload
 
 
 @app.get("/api/metrics")
-def metrics():
+def metrics(_: User = Depends(require_role("viewer", "researcher", "admin"))):
     return read_csv("condition_metrics.csv")
 
 
 @app.get("/api/stats")
-def stats():
+def stats(_: User = Depends(require_role("viewer", "researcher", "admin"))):
     return read_json(RESULTS / "stats.json")
 
 
 @app.get("/api/unsupervised")
-def unsup():
+def unsup(_: User = Depends(require_role("viewer", "researcher", "admin"))):
     return read_csv("unsupervised_metrics.csv")
 
 
 @app.get("/api/corpus")
-def corpus():
+def corpus(_: User = Depends(require_role("researcher", "admin"))):
     return {
         "corpus": read_json(DATA / "corpus_stats.json"),
         "index": read_json(DATA / "index_manifest.json"),
@@ -140,7 +257,7 @@ def corpus():
 
 
 @app.get("/api/records")
-def records():
+def records(_: User = Depends(require_role("admin"))):
     path = DATA / "records.json"
     if not path.exists():
         raise HTTPException(status_code=503, detail="records.json missing")
@@ -168,7 +285,7 @@ def _claim_to_api(c, idx):
 
 
 @app.post("/api/verify-query")
-def verify_query(req: QueryIn):
+def verify_query(req: QueryIn, current_user: User = Depends(require_role("viewer", "researcher", "admin"))):
     try:
         res = get_pipeline().answer(req.query)
     except Exception as exc:
@@ -189,8 +306,12 @@ def verify_query(req: QueryIn):
         "retrieval_stats": res.retrieval_stats,
         "dataset_mode": "Live pipeline — NIT Jamshedpur circulars",
     }
-    audit_event("verify-query", {"query": req.query},
-                {"answer": res.answer, "claims": len(claims), "overall": payload["overall_groundedness"]})
+    audit_event(
+        "verify-query",
+        {"query": req.query},
+        {"answer": res.answer, "claims": len(claims), "overall": payload["overall_groundedness"]},
+        user=current_user,
+    )
     return payload
 
 

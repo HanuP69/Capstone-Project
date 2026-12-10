@@ -16,7 +16,7 @@
     <div class="stamp" id="generated-at"></div>
   </header>
 
-  <nav class="tabs" aria-label="Sections">
+  <nav class="tabs" id="main-tabs" aria-label="Sections" hidden>
     <button data-tab="overview" class="active">Overview</button>
     <button data-tab="results">Results</button>
     <button data-tab="claims">Claims</button>
@@ -26,6 +26,22 @@
   </nav>
 
   <main>
+    <section class="panel" id="auth-panel">
+      <div class="auth-bar">
+        <div><strong>Account:</strong> <span id="auth-status" class="muted">Not signed in</span></div>
+        <button type="button" id="logout-btn" class="btn-secondary" hidden>Sign out</button>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <div class="row">
+          <input id="auth-username" type="text" minlength="2" maxlength="64" required placeholder="Username (e.g. admin / researcher / viewer)">
+          <input id="auth-password" type="password" minlength="4" maxlength="128" required placeholder="Password">
+          <button type="submit">Login</button>
+          <button type="button" id="register-btn" class="btn-secondary">Sign up</button>
+        </div>
+        <p id="auth-message" class="muted"></p>
+      </form>
+    </section>
+    <div id="protected-content" hidden>
     <section id="tab-overview" class="tab active">
       <div class="cards" id="overview-cards"></div>
       <div class="panel">
@@ -78,6 +94,7 @@
 
     <section id="tab-verify" class="tab">
       <div class="panel">
+
         <h2>Verify a question</h2>
         <form id="verify-form">
           <label for="query">Question for the NITJ corpus</label>
@@ -88,6 +105,14 @@
         </form>
         <p class="muted">This calls <code>POST /api/verify-query</code>. If the backend is not running, the page reports the error instead of inventing an answer.</p>
         <div id="verify-output"></div>
+        <div id="admin-panel" hidden>
+          <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+          <div class="auth-bar">
+            <strong>Admin Audit Log</strong>
+            <button type="button" id="load-audit-btn" class="btn-secondary">Refresh audit log</button>
+          </div>
+          <div id="audit-output"></div>
+        </div>
       </div>
     </section>
 
@@ -97,6 +122,7 @@
         <ul id="limitations"></ul>
       </div>
     </section>
+    </div>
   </main>
 
   <script id="summary" type="application/json">__SUMMARY__</script>

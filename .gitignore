@@ -36,3 +36,5 @@ nitjsr_chroma_db/
 # Large binaries / archives
 Capstone-Project-main.zip
 Freebuff-Setup-8f447f.exe
+
+auth-service/node_modules/

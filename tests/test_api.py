@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as api
+import auth
 from pipeline import AnswerResult, ClaimResult
 
 
@@ -48,11 +49,80 @@ def fake():
 def client(monkeypatch, tmp_path, fake):
     monkeypatch.setattr(api, "get_pipeline", lambda: fake)
     monkeypatch.setattr(api, "AUDIT_DB", tmp_path / "audit.sqlite")
+    monkeypatch.setattr(auth, "USERS_DB", tmp_path / "users.sqlite")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret")
+    auth.init_users_db(tmp_path / "users.sqlite")
     return TestClient(api.app)
 
 
+def _auth_header(client, username, password):
+    resp = client.post("/api/auth/login", json={"username": username, "password": password})
+    assert resp.status_code == 200
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_unauthenticated_requests_are_rejected(client):
+    assert client.post("/verify-claim", json={"claim": "The minimum attendance is 75 percent."}).status_code == 401
+    assert client.post("/api/verify-query", json={"query": "attendance policy"}).status_code == 401
+    assert client.post("/ask", json={"query": "attendance policy"}).status_code == 401
+    assert client.get("/api/metrics").status_code == 401
+    assert client.get("/api/records").status_code == 401
+    assert client.get("/api/audit").status_code == 401
+
+
+def test_rbac_enforces_roles(client):
+    viewer_h = _auth_header(client, "viewer", "viewer123")
+    researcher_h = _auth_header(client, "researcher", "researcher123")
+    admin_h = _auth_header(client, "admin", "admin123")
+
+    # Viewer can read metrics and query, but cannot verify-claim, read corpus, or read records/audit
+    assert client.get("/api/metrics", headers=viewer_h).status_code == 200
+    assert client.post("/verify-claim", json={"claim": "The minimum attendance is 75 percent."}, headers=viewer_h).status_code == 403
+    assert client.get("/api/corpus", headers=viewer_h).status_code == 403
+    assert client.get("/api/records", headers=viewer_h).status_code == 403
+    assert client.get("/api/audit", headers=viewer_h).status_code == 403
+
+    # Researcher can verify-claim and read corpus, but not admin-only records/audit
+    assert client.get("/api/corpus", headers=researcher_h).status_code == 200
+    assert client.get("/api/records", headers=researcher_h).status_code == 403
+    assert client.get("/api/audit", headers=researcher_h).status_code == 403
+
+    # Admin can access records and audit
+    assert client.get("/api/records", headers=admin_h).status_code == 200
+    assert client.get("/api/audit", headers=admin_h).status_code == 200
+
+
+def test_register_login_and_admin_user_management(client):
+    reg = client.post("/api/auth/register", json={"username": "student1", "password": "password123"})
+    assert reg.status_code == 201
+    assert reg.json()["user"]["role"] == "viewer"
+
+    dup = client.post("/api/auth/register", json={"username": "student1", "password": "password123"})
+    assert dup.status_code == 409
+
+    student_h = _auth_header(client, "student1", "password123")
+    me = client.get("/api/auth/me", headers=student_h)
+    assert me.status_code == 200
+    assert me.json()["user"]["username"] == "student1"
+
+    admin_h = _auth_header(client, "admin", "admin123")
+    created = client.post(
+        "/api/auth/users",
+        json={"username": "faculty1", "password": "password123", "role": "researcher"},
+        headers=admin_h,
+    )
+    assert created.status_code == 201
+    assert created.json()["user"]["role"] == "researcher"
+
+    users = client.get("/api/auth/users", headers=admin_h)
+    assert users.status_code == 200
+    assert any(u["username"] == "faculty1" for u in users.json()["users"])
+
+
 def test_verify_claim_returns_contract_and_normalizes_weights(client, fake):
-    response = client.post("/verify-claim", json={
+    headers = _auth_header(client, "researcher", "researcher123")
+    response = client.post("/verify-claim", headers=headers, json={
         "claim": "The minimum attendance is 75 percent.",
         "w_fact": 0.8, "w_policy": 0.1, "w_ground": 0.1,
     })
@@ -66,7 +136,8 @@ def test_verify_claim_returns_contract_and_normalizes_weights(client, fake):
 
 
 def test_verify_claim_rejects_zero_weights(client):
-    response = client.post("/verify-claim", json={
+    headers = _auth_header(client, "researcher", "researcher123")
+    response = client.post("/verify-claim", headers=headers, json={
         "claim": "The minimum attendance is 75 percent.",
         "w_fact": 0.0, "w_policy": 0.0, "w_ground": 0.0,
     })
@@ -74,12 +145,14 @@ def test_verify_claim_rejects_zero_weights(client):
 
 
 def test_verify_claim_validates_short_claim(client):
-    response = client.post("/verify-claim", json={"claim": "short"})
+    headers = _auth_header(client, "researcher", "researcher123")
+    response = client.post("/verify-claim", headers=headers, json={"claim": "short"})
     assert response.status_code == 422
 
 
-def test_verify_query_returns_counts_and_claim_details(client):
-    response = client.post("/api/verify-query", json={
+def test_verify_query_returns_counts_and_claim_details_and_audits_user(client):
+    headers = _auth_header(client, "viewer", "viewer123")
+    response = client.post("/api/verify-query", headers=headers, json={
         "query": "What is the minimum attendance?",
     })
     assert response.status_code == 200
@@ -96,10 +169,17 @@ def test_verify_query_returns_counts_and_claim_details(client):
     assert body["weighting_mode"] == "fixed_weights"
     assert body["dataset_mode"].startswith("Live pipeline")
 
+    admin_h = _auth_header(client, "admin", "admin123")
+    audit_rows = client.get("/api/audit", headers=admin_h).json()
+    verify_rows = [r for r in audit_rows if r["endpoint"] == "verify-query"]
+    assert verify_rows[0]["username"] == "viewer"
+    assert verify_rows[0]["role"] == "viewer"
+
 
 def test_verify_query_generates_unique_request_ids(client):
-    first = client.post("/api/verify-query", json={"query": "attendance policy"}).json()
-    second = client.post("/api/verify-query", json={"query": "attendance policy"}).json()
+    headers = _auth_header(client, "viewer", "viewer123")
+    first = client.post("/api/verify-query", headers=headers, json={"query": "attendance policy"}).json()
+    second = client.post("/api/verify-query", headers=headers, json={"query": "attendance policy"}).json()
     assert first["request_id"] != second["request_id"]
 
 
@@ -108,13 +188,15 @@ def test_verify_query_surfaces_pipeline_failure(client, monkeypatch, fake):
         raise RuntimeError("generation unavailable")
 
     monkeypatch.setattr(fake, "answer", fail)
-    response = client.post("/api/verify-query", json={"query": "attendance policy"})
+    headers = _auth_header(client, "viewer", "viewer123")
+    response = client.post("/api/verify-query", headers=headers, json={"query": "attendance policy"})
     assert response.status_code == 500
     assert "generation unavailable" in response.json()["detail"]
 
 
 def test_ask_returns_claims_and_evaluated_claims(client):
-    response = client.post("/ask", json={"query": "attendance policy"})
+    headers = _auth_header(client, "viewer", "viewer123")
+    response = client.post("/ask", headers=headers, json={"query": "attendance policy"})
     assert response.status_code == 200
     body = response.json()
     assert len(body["claims"]) == 1
@@ -132,9 +214,10 @@ def test_health_reports_pipeline_state(client):
 
 
 def test_artifact_endpoints_return_generated_data(client):
-    metrics = client.get("/api/metrics")
-    records = client.get("/api/records")
-    corpus = client.get("/api/corpus")
+    admin_h = _auth_header(client, "admin", "admin123")
+    metrics = client.get("/api/metrics", headers=admin_h)
+    records = client.get("/api/records", headers=admin_h)
+    corpus = client.get("/api/corpus", headers=admin_h)
     assert metrics.status_code == 200
     assert len(metrics.json()) == 4
     assert records.status_code == 200
@@ -145,15 +228,6 @@ def test_artifact_endpoints_return_generated_data(client):
 
 def test_missing_artifact_returns_503(client, monkeypatch, tmp_path):
     monkeypatch.setattr(api, "RESULTS", tmp_path)
-    response = client.get("/api/metrics")
+    admin_h = _auth_header(client, "admin", "admin123")
+    response = client.get("/api/metrics", headers=admin_h)
     assert response.status_code == 503
-
-
-def test_audit_event_is_persisted(client, tmp_path):
-    client.post("/verify-claim", json={"claim": "The minimum attendance is 75 percent."})
-    connection = sqlite3.connect(tmp_path / "audit.sqlite")
-    rows = connection.execute("select endpoint, request, response from audit").fetchall()
-    connection.close()
-    assert len(rows) == 1
-    assert rows[0][0] == "verify-claim"
-    assert "attendance" in rows[0][1]

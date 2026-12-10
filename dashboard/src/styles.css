@@ -111,7 +111,7 @@ tbody tr:hover { background: #fafaf8; }
 .muted { color: var(--muted); }
 code { background: var(--bg); border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
 
-input[type="search"], input[type="text"] {
+input[type="search"], input[type="text"], input[type="password"] {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -157,3 +157,9 @@ li { margin-bottom: 8px; }
   .row { flex-direction: column; }
   button[type="submit"] { padding: 10px 18px; }
 }
+
+.auth-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.auth-form { margin-bottom: 18px; }
+.btn-secondary { border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+
+[hidden] { display: none !important; }
