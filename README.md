@@ -145,22 +145,25 @@ On Linux/macOS use `source .venv/bin/activate` and `export AS_OF_DATE=2026-11-24
 The repository includes JWT (`HS256`) authentication, `bcrypt` password hashing, and Role-Based Access Control (`viewer`, `researcher`, `admin`) across both the Node.js auth service (`auth-service/`) and the FastAPI backend (`app.py`, `auth.py`):
 
 - **Node.js + MongoDB Auth Service (`auth-service/`):**
-  - Stores users in MongoDB (`nitj_auth.users` via Mongoose) with `bcrypt` password hashes and issues `jsonwebtoken` (`HS256`) access tokens.
-  - Copy `auth-service/.env.example` to `auth-service/.env` and set `MONGO_URI` and `JWT_SECRET`, then run:
+  - Modular layered structure under `auth-service/src/`: `config/env.js`, `models/` (`User.js`, `Otp.js`), `utils/` (`validators.js`, `mailer.js`), `services/authService.js`, `controllers/authController.js`, `middleware/auth.js`, `routes/auth.js`, and `server.js`.
+  - Stores users in MongoDB (`nitj_auth.users` via Mongoose) with `bcrypt` password hashes and sets `jsonwebtoken` (`HS256`) tokens in `HttpOnly`, `SameSite=Lax` cookies (`access_token`).
+  - Signup is restricted to official `@nitjsr.ac.in` email addresses and verified with a 6-digit OTP (10-minute TTL in MongoDB, sent via `nodemailer` SMTP when configured in `.env`).
+  - Copy `auth-service/.env.example` to `auth-service/.env` and set `MONGO_URI`, `JWT_SECRET`, and optional `SMTP_*` settings, then run:
     ```bash
     cd auth-service
     npm install
     npm test
     npm start
     ```
-  - Endpoints: `GET /api/health`, `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, and `GET`/`POST /api/auth/users` (`admin` only).
+  - Endpoints: `GET /api/health`, `POST /api/auth/send-otp`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, and `GET`/`POST /api/auth/users` (`admin` only).
 - **FastAPI Backend (`app.py` + `auth.py`):**
   - Uses `PyJWT` and `bcrypt` with a local SQLite user store (`cache/users.sqlite`) and logs `username` and `role` to `cache/audit.sqlite`.
   - Role matrix:
-    - Public: `/`, `/api/health`, `/api/auth/login`, `/api/auth/register`
+    - Public: `/`, `/signin`, `/signup`, `/api/health`, `/api/auth/login`, `/api/auth/register`
     - `viewer`, `researcher`, `admin`: `/ask`, `/api/verify-query`, `/api/metrics`, `/api/stats`, `/api/unsupervised`
     - `researcher`, `admin`: `/verify-claim`, `/api/corpus`
     - `admin`: `/api/records`, `/api/audit`, `/api/auth/users`
-- **Dashboard (`dashboard/`):**
-  - All dashboard tabs and details are hidden until the user logs in or signs up with a valid JWT.
+- **Dashboard & Auth Pages (`dashboard/`):**
+  - Modular Sign In (`signin.html`, `signin.js`) and 2-step OTP Sign Up (`signup.html`, `signup.js`) pages styled with `auth.css`, `auth-client.js`, and the NIT Jamshedpur crest (`nitj-logo.png`).
+  - Opening `http://127.0.0.1:5173/` checks the `HttpOnly` cookie session via `/api/auth/me` and redirects unauthenticated visitors to `signin.html`.
   - Seeded demo accounts (when `SEED_DEFAULT_USERS=1`): `admin` / `admin123`, `researcher` / `researcher123`, `viewer` / `viewer123`.
