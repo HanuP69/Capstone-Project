@@ -1,11 +1,11 @@
 :root {
-  --bg: #f7f7f5;
+  --bg: #faf7f2;
   --panel: #ffffff;
-  --text: #1f2421;
-  --muted: #66706a;
-  --line: #dde1dc;
-  --accent: #b45309;
-  --accent-soft: #fff1e6;
+  --text: #241a12;
+  --muted: #6b5b4d;
+  --line: #e3d8ca;
+  --accent: #7c4100;
+  --accent-soft: #f7efe5;
   --ok: #166534;
   --ok-soft: #e8f5ec;
   --warn: #92400e;
@@ -163,3 +163,6 @@ li { margin-bottom: 8px; }
 .btn-secondary { border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; background: var(--bg); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 
 [hidden] { display: none !important; }
+
+.topbar-brand { display: flex; align-items: center; gap: 16px; }
+.topbar-logo { width: 56px; height: 56px; object-fit: contain; border-radius: 10px; background: #fff; border: 1px solid var(--line); padding: 3px; flex-shrink: 0; }
