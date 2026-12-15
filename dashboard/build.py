@@ -98,6 +98,10 @@ def main():
     payload = json.dumps(summary, ensure_ascii=False).replace("</", "<\\/")
     html = template.replace("__STYLES__", styles).replace("__APP__", app).replace("__SUMMARY__", payload)
     (dist / "index.html").write_text(html, encoding="utf-8")
+    for page in ("signin.html", "signup.html"):
+        src_page = HERE / "src" / page
+        if src_page.exists():
+            shutil.copyfile(src_page, dist / page)
     print("wrote dashboard/dist/index.html and dashboard/dist/data/summary.json")
 
 

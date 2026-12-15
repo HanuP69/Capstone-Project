@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 
+export const AUTH_COOKIE_NAME = 'access_token';
+
 export function getJwtSecret() {
   return process.env.JWT_SECRET || 'dev-only-change-in-env';
 }
@@ -16,12 +18,30 @@ export function signAccessToken(user) {
   });
 }
 
+function parseCookie(cookieHeader, name) {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
 export function authenticateJWT(req, res, next) {
   const header = req.headers.authorization || '';
-  if (!header.startsWith('Bearer ')) {
+  let token = '';
+  if (header.startsWith('Bearer ')) {
+    token = header.slice(7).trim();
+  } else {
+    token = parseCookie(req.headers.cookie || '', AUTH_COOKIE_NAME);
+  }
+  if (!token) {
     return res.status(401).json({ detail: 'Authentication required' });
   }
-  const token = header.slice(7).trim();
   try {
     const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
     req.user = {

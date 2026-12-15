@@ -11,7 +11,11 @@ const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/nitj_auth'
 const CORS_ORIGINS = (process.env.CORS_ORIGIN || 'http://127.0.0.1:5173,http://127.0.0.1:8000').split(',');
 
 const app = express();
-app.use(cors({ origin: CORS_ORIGINS, allowedHeaders: ['Content-Type', 'Authorization'] }));
+app.use(cors({
+  origin: CORS_ORIGINS,
+  credentials: true,
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
 app.use(express.json());
 
 app.get('/', (_req, res) => {

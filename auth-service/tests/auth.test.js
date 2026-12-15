@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { authenticateJWT, requireRole, signAccessToken } from '../src/middleware/auth.js';
+import { hashOtp, verifyOtpHash } from '../src/models/Otp.js';
 import { hashPassword, User } from '../src/models/User.js';
+import { isOfficialCollegeEmail } from '../src/routes/auth.js';
 
 function mockRes() {
   const res = { statusCode: 200, body: null };
@@ -48,7 +50,17 @@ test('JWT signs, authenticates, and enforces RBAC roles', () => {
   assert.equal(viewerNext, true);
 });
 
-test('authenticateJWT rejects missing or invalid token', () => {
+test('authenticateJWT accepts HttpOnly cookie and rejects missing/invalid token', () => {
+  process.env.JWT_SECRET = 'unit-test-secret';
+  const token = signAccessToken({ id: '507f1f77bcf86cd799439011', username: 'cookieuser', role: 'admin' });
+  const reqCookie = { headers: { cookie: `foo=bar; access_token=${encodeURIComponent(token)}` } };
+  const resCookie = mockRes();
+  let cookieNext = false;
+  authenticateJWT(reqCookie, resCookie, () => { cookieNext = true; });
+  assert.equal(cookieNext, true);
+  assert.equal(reqCookie.user.username, 'cookieuser');
+  assert.equal(reqCookie.user.role, 'admin');
+
   const reqMissing = { headers: {} };
   const resMissing = mockRes();
   authenticateJWT(reqMissing, resMissing, () => {});
@@ -58,4 +70,15 @@ test('authenticateJWT rejects missing or invalid token', () => {
   const resBad = mockRes();
   authenticateJWT(reqBad, resBad, () => {});
   assert.equal(resBad.statusCode, 401);
+});
+
+test('only @nitjsr.ac.in emails are accepted and OTP hashes verify', () => {
+  assert.equal(isOfficialCollegeEmail('student@nitjsr.ac.in'), true);
+  assert.equal(isOfficialCollegeEmail('2023UGCS001@NITJSR.AC.IN'), true);
+  assert.equal(isOfficialCollegeEmail('user@gmail.com'), false);
+  assert.equal(isOfficialCollegeEmail('user@nitjsr.ac.in.evil.com'), false);
+
+  const otpHash = hashOtp('student@nitjsr.ac.in', '482910');
+  assert.equal(verifyOtpHash('student@nitjsr.ac.in', '482910', otpHash), true);
+  assert.equal(verifyOtpHash('student@nitjsr.ac.in', '000000', otpHash), false);
 });

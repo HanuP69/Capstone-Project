@@ -130,6 +130,26 @@ def dashboard():
     return path.read_text(encoding="utf-8")
 
 
+def _serve_auth_page(filename: str) -> str:
+    for base in (ROOT / "dashboard" / "dist", ROOT / "dashboard" / "src"):
+        path = base / filename
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+    raise HTTPException(status_code=404, detail=f"{filename} not found")
+
+
+@app.get("/signin", response_class=HTMLResponse)
+@app.get("/signin.html", response_class=HTMLResponse)
+def signin_page():
+    return _serve_auth_page("signin.html")
+
+
+@app.get("/signup", response_class=HTMLResponse)
+@app.get("/signup.html", response_class=HTMLResponse)
+def signup_page():
+    return _serve_auth_page("signup.html")
+
+
 @app.post("/api/auth/login")
 def login(req: LoginIn):
     user = authenticate_user(req.username, req.password)
