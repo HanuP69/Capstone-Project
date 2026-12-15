@@ -3,7 +3,7 @@ import test from 'node:test';
 import { authenticateJWT, requireRole, signAccessToken } from '../src/middleware/auth.js';
 import { hashOtp, verifyOtpHash } from '../src/models/Otp.js';
 import { hashPassword, User } from '../src/models/User.js';
-import { isOfficialCollegeEmail } from '../src/routes/auth.js';
+import { isOfficialCollegeEmail } from '../src/utils/validators.js';
 
 function mockRes() {
   const res = { statusCode: 200, body: null };

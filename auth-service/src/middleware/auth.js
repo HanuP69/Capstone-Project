@@ -1,10 +1,12 @@
 import jwt from 'jsonwebtoken';
+import {
+  AUTH_COOKIE_NAME,
+  getJwtSecret,
+  JWT_ALGORITHM,
+  JWT_EXPIRES_IN,
+} from '../config/env.js';
 
-export const AUTH_COOKIE_NAME = 'access_token';
-
-export function getJwtSecret() {
-  return process.env.JWT_SECRET || 'dev-only-change-in-env';
-}
+export { AUTH_COOKIE_NAME, getJwtSecret };
 
 export function signAccessToken(user) {
   const payload = {
@@ -13,8 +15,8 @@ export function signAccessToken(user) {
     role: user.role,
   };
   return jwt.sign(payload, getJwtSecret(), {
-    expiresIn: process.env.JWT_EXPIRES_IN || '1h',
-    algorithm: 'HS256',
+    expiresIn: JWT_EXPIRES_IN,
+    algorithm: JWT_ALGORITHM,
   });
 }
 
@@ -33,24 +35,22 @@ function parseCookie(cookieHeader, name) {
 
 export function authenticateJWT(req, res, next) {
   const header = req.headers.authorization || '';
-  let token = '';
-  if (header.startsWith('Bearer ')) {
-    token = header.slice(7).trim();
-  } else {
-    token = parseCookie(req.headers.cookie || '', AUTH_COOKIE_NAME);
-  }
+  const token = header.startsWith('Bearer ')
+    ? header.slice(7).trim()
+    : parseCookie(req.headers.cookie || '', AUTH_COOKIE_NAME);
+
   if (!token) {
     return res.status(401).json({ detail: 'Authentication required' });
   }
   try {
-    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM] });
     req.user = {
       id: decoded.uid,
       username: decoded.sub,
       role: decoded.role,
     };
     return next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ detail: 'Invalid or expired token' });
   }
 }
